@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VAST 광고 플레이어</title>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+      }
+      #videoContainer {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100vw;
+        height: 100vh;
+        background: #000;
+      }
+      video {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+      }
+      button {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        padding: 10px 20px;
+        margin: 10px 0;
+        font-size: 16px;
+        z-index: 10;
+      }
+      #status {
+        position: fixed;
+        top: 60px;
+        left: 10px;
+        margin: 10px 0;
+        padding: 10px;
+        background: rgba(240, 240, 240, 0.9);
+        z-index: 10;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>VAST 광고 플레이어</h1>
+    <!-- <button onclick="loadVastAd()">광고 로드</button> -->
+    <!-- <div id="status">광고를 로드하려면 버튼을 클릭하세요.</div> -->
+
+    <div id="videoContainer">
+      <video
+        id="adVideo1"
+        muted
+        loop
+        style="position: absolute; width: 100%; height: 100%; z-index: 2"
+      ></video>
+      <video
+        id="adVideo2"
+        muted
+        loop
+        style="position: absolute; width: 100%; height: 100%; z-index: 1"
+      ></video>
+    </div>
+
+    <script>
+      // 클라이언트 로그 함수
+      function log(level, message, error = null) {
+        fetch("/log", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ level, message, error }),
+        }).catch((e) => console.error("로그 전송 실패:", e));
+      }
+
+      let currentVideoIndex = 1;
+
+      window.onload = function () {
+        log("info", "페이지 로드 완료");
+        loadVastAd();
+        // 10분(600초) 간격으로 새로운 광고 로드
+        setInterval(loadVastAd, 600000);
+      };
+
+      async function loadVastAd() {
+        log("info", "VAST 광고 로드 시작");
+
+        const nextVideoIndex = currentVideoIndex === 1 ? 2 : 1;
+        const nextVideo = document.getElementById(`adVideo${nextVideoIndex}`);
+
+        try {
+          //   statusDiv.textContent = "VAST 광고를 로드하는 중...";
+
+          // 서버에서 VAST XML 가져오기
+          const response = await fetch("/vast");
+
+          if (response.status === 429) {
+            const errorData = await response.json();
+            log("warn", errorData.error);
+            return;
+          }
+
+          const vastXml = await response.text();
+
+          // VAST XML 파싱
+          const parser = new DOMParser();
+          const xmlDoc = parser.parseFromString(vastXml, "text/xml");
+
+          // 비디오 URL 추출 (MP4 형식 우선)
+          const mediaFile = xmlDoc.querySelector("MediaFile");
+          //   const mediaFiles = xmlDoc.querySelectorAll(
+          //     'MediaFile[type="video/mp4"]'
+          //   );
+          //   const mediaFile =
+          //     mediaFiles.length > 0
+          //       ? mediaFiles[0]
+          //       : xmlDoc.querySelector("MediaFile");
+
+          // start tracking URL 추출
+          const trackingEvents = xmlDoc.querySelectorAll(
+            'Tracking[event="start"]'
+          );
+          const startTrackingUrls = Array.from(trackingEvents).map((el) =>
+            el.textContent.trim()
+          );
+
+          if (mediaFile) {
+            const videoUrl = mediaFile.textContent.trim();
+            nextVideo.src = videoUrl;
+            log("info", `광고 로드 완료: ${videoUrl}`);
+
+            // 광고 재생 시작 시 tracking 호출
+            function handlePlay() {
+              // 기존 이벤트 리스너 제거
+              nextVideo.removeEventListener("play", handlePlay);
+
+              log("info", "광고 재생 시작");
+              startTrackingUrls.forEach((url) => {
+                fetch(url)
+                  .then(() => log("info", `Tracking 호출 성공: ${url}`))
+                  .catch((e) => {
+                    log("error", "Tracking 호출 실패", e.message);
+                    console.log("Tracking 실패:", e);
+                  });
+              });
+            }
+
+            nextVideo.addEventListener("play", handlePlay);
+
+            // 광고 재생
+            nextVideo.addEventListener(
+              "loadeddata",
+              () => {
+                nextVideo
+                  .play()
+                  .then(() => {
+                    // 재생 시작되면 z-index 변경으로 부드럽게 전환
+                    nextVideo.style.zIndex = 2;
+                    document.getElementById(
+                      `adVideo${currentVideoIndex}`
+                    ).style.zIndex = 1;
+                    currentVideoIndex = nextVideoIndex;
+                  })
+                  .catch((e) => {
+                    log("error", "자동 재생 실패", e.message);
+                  });
+              },
+              { once: true }
+            );
+          } else {
+            const errorMsg = "VAST XML에서 비디오 URL을 찾을 수 없습니다.";
+            log("error", errorMsg);
+            statusDiv.textContent = errorMsg;
+          }
+        } catch (error) {
+          log("error", "VAST 로드 오류", error.message);
+          //   statusDiv.textContent = `오류: ${error.message}`;
+          console.error("VAST 로드 오류:", error);
+        }
+      }
+    </script>
+  </body>
+</html>
